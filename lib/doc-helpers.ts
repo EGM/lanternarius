@@ -2,8 +2,10 @@
 import type {
 	DocDeclaration,
 	DocDef,
+	DocEnumMember,
 	DocFileMap,
 	DocFunction,
+	DocIndexSignature,
 	DocMethod,
 	DocNode,
 	DocParam,
@@ -77,8 +79,9 @@ function wrapType(text: string): string {
 /** Render one parameter, including destructuring and defaults. */
 export function renderParam(p: DocParam): string {
 	const name = paramName(p);
+	const mark = p.optional && p.kind !== "assign" ? "?" : "";
 	const type = p.tsType ? `: ${renderType(p.tsType)}` : "";
-	return `${name}${type}`;
+	return `${name}${mark}${type}`;
 }
 
 function paramName(p: DocParam): string {
@@ -143,6 +146,15 @@ function renderTags(jsDoc?: JsDoc): string {
 	return `#### Tags\n\n${lines.join("\n")}\n\n`;
 }
 
+/** Render tags as an indented sub-list under a property or method bullet. */
+function renderBulletTags(jsDoc?: JsDoc): string {
+	return (jsDoc?.tags ?? [])
+		.map(renderTag)
+		.filter((line): line is string => line !== null)
+		.map((line) => `\n  ${line}`)
+		.join("");
+}
+
 function renderJsDoc(jsDoc?: JsDoc): string {
 	const doc = jsDoc?.doc?.trim();
 	const text = doc ? `${doc}\n\n` : "";
@@ -173,7 +185,10 @@ function renderProperties(def?: DocDef): string {
 		const doc = prop.jsDoc?.doc?.trim();
 		const tail = doc ? ` – ${doc.replace(/\n/g, " ")}` : "";
 		const prefix = prop.readonly ? "readonly " : "";
-		return `- **${prefix}${prop.name}**${type}${tail}`;
+		const mark = prop.optional ? "?" : "";
+		return `- **${prefix}${prop.name}${mark}**${type}${tail}${
+			renderBulletTags(prop.jsDoc)
+		}`;
 	});
 	return `#### Properties\n\n${lines.join("\n")}\n\n`;
 }
@@ -187,9 +202,40 @@ function renderMethods(def?: DocDef): string {
 		const ret = fn?.returnType ? `: ${renderType(fn.returnType)}` : "";
 		const doc = method.jsDoc?.doc?.trim() ?? fn?.jsDoc?.doc?.trim();
 		const tail = doc ? ` – ${doc.replace(/\n/g, " ")}` : "";
-		return `- **${method.name}(${params})${ret}**${tail}`;
+		const tags = method.jsDoc?.tags?.length
+			? { tags: method.jsDoc.tags }
+			: fn?.jsDoc;
+		return `- **${method.name}(${params})${ret}**${tail}${
+			renderBulletTags(tags)
+		}`;
 	});
 	return `#### Methods\n\n${lines.join("\n")}\n\n`;
+}
+
+function renderIndexSignatures(def?: DocDef): string {
+	const sigs = def?.indexSignatures ?? [];
+	if (sigs.length === 0) return "";
+	const lines = sigs.map((sig: DocIndexSignature) => {
+		const params = (sig.params ?? []).map(renderParam).join(", ");
+		const prefix = sig.readonly ? "readonly " : "";
+		const doc = sig.jsDoc?.doc?.trim();
+		const tail = doc ? ` – ${doc.replace(/\n/g, " ")}` : "";
+		return `- **${prefix}[${params}]: ${renderType(sig.tsType)}**${tail}${
+			renderBulletTags(sig.jsDoc)
+		}`;
+	});
+	return `#### Index signatures\n\n${lines.join("\n")}\n\n`;
+}
+
+function renderEnumMembers(members: DocEnumMember[]): string {
+	if (members.length === 0) return "";
+	const parts = members.map((member: DocEnumMember) => {
+		const init = member.init
+			? ` = ${member.init.repr ?? renderType(member.init)}`
+			: "";
+		return renderJsDoc(member.jsDoc) + codeBlock(`${member.name}${init}`);
+	});
+	return `#### Members\n\n${parts.join("")}`;
 }
 
 function renderClassish(symbol: DocSymbol, decl: DocDeclaration): string {
@@ -206,48 +252,56 @@ function renderClassish(symbol: DocSymbol, decl: DocDeclaration): string {
 	return codeBlock(`${abs}${kind} ${symbol.name}${params}${ext}${impl}`) +
 		renderConstructors(symbol.name, def) +
 		renderProperties(def) +
-		renderMethods(def);
+		renderMethods(def) +
+		renderIndexSignatures(def);
 }
 
-/** Render one symbol as a Markdown section. */
-export function renderSymbol(symbol: DocSymbol): string {
-	const decl = symbol.declarations?.[0];
-	if (!decl) return "";
-	const kind = decl.kind ?? "unknown";
-
-	let out = `### ${symbol.name} (${kind})\n\n`;
-	out += renderJsDoc(decl.jsDoc);
-
+/** Render one declaration body of a symbol. */
+function renderDeclarationBody(
+	symbol: DocSymbol,
+	decl: DocDeclaration,
+	kind: string,
+	level: number,
+): string {
 	switch (kind) {
 		case "class":
 		case "interface":
-			out += renderClassish(symbol, decl);
-			break;
+			return renderClassish(symbol, decl);
 		case "function":
-			out += renderFunction(symbol.name, decl.def);
-			break;
+			return renderFunction(symbol.name, decl.def);
 		case "typeAlias":
-			out += codeBlock(
+			return codeBlock(
 				`type ${symbol.name} = ${renderType(decl.def?.tsType)};`,
 			);
-			break;
 		case "variable": {
 			const keyword = decl.def?.kind ?? "const";
 			const type = decl.def?.tsType
 				? `: ${renderType(decl.def.tsType)}`
 				: "";
-			out += codeBlock(`${keyword} ${symbol.name}${type}`);
-			break;
+			return codeBlock(`${keyword} ${symbol.name}${type}`);
 		}
+		case "enum":
+			return renderEnumMembers(decl.def?.members ?? []);
 		case "namespace": {
-			const names = (decl.def?.elements ?? []).map((el) => el.name);
-			if (names.length > 0) {
-				out += `Elements: ${names.join(", ")}\n\n`;
-			}
-			break;
+			const elements = decl.def?.elements ?? [];
+			return elements.map((el) => renderSymbol(el, level + 1)).join("");
 		}
+		default:
+			return "";
 	}
+}
 
+/** Render one symbol as a Markdown section, one block per declaration. */
+export function renderSymbol(symbol: DocSymbol, level = 3): string {
+	const decls = symbol.declarations ?? [];
+	if (decls.length === 0) return "";
+	const kind = decls[0].kind ?? "unknown";
+
+	let out = `${"#".repeat(level)} ${symbol.name} (${kind})\n\n`;
+	for (const decl of decls) {
+		out += renderJsDoc(decl.jsDoc);
+		out += renderDeclarationBody(symbol, decl, kind, level);
+	}
 	return out;
 }
 
@@ -273,7 +327,79 @@ export function renderFile(label: string, node: DocNode): string {
 	return out;
 }
 
+/** Make a GitHub-style heading anchor from heading text. */
+export function slug(text: string): string {
+	return text
+		.toLowerCase()
+		.replace(/[^\w\s-]/g, "")
+		.trim()
+		.replace(/\s+/g, "-");
+}
+
+/**
+ * Build a table of contents from `## ` file and `### ` symbol headings
+ * in the given sections. Duplicate anchors get a `-1`, `-2` suffix, the
+ * same way GitHub does it.
+ */
+export function renderToc(sections: string[], hrefs?: string[]): string {
+	const seen = new Map<string, number>();
+	const lines: string[] = [];
+	sections.forEach((section, index) => {
+		// Each split file is its own page, so anchors restart per file.
+		if (hrefs) seen.clear();
+		const href = hrefs?.[index];
+		for (const line of section.split("\n")) {
+			const match = /^(#{2,4}) (.+)$/.exec(line);
+			if (!match) continue;
+			const title = match[2].trim();
+			// Keep nested symbol headings (namespace elements), but skip
+			// generic sub-headings like Properties, Methods or Tags.
+			if (match[1].length === 4 && !/\(\w+\)$/.test(title)) continue;
+			const base = slug(title);
+			const n = seen.get(base) ?? 0;
+			seen.set(base, n + 1);
+			const anchor = n === 0 ? base : `${base}-${n}`;
+			const indent = "  ".repeat(match[1].length - 2);
+			const target = href
+				? (match[1].length === 2 ? href : `${href}#${anchor}`)
+				: `#${anchor}`;
+			lines.push(`${indent}- [${title}](${target})`);
+		}
+	});
+	if (lines.length === 0) return "";
+	return `## Contents\n\n${lines.join("\n")}\n\n`;
+}
+
+/** Header written at the top of the API document. */
+const HEADER = "# API\n\n" +
+	"Generated by Lanternarius (`deno task docs:md`). Do not edit this file by hand.\n\n";
+
+/** Markdown file name for one source file in split mode. */
+export function splitFileName(
+	label: string,
+	used?: Map<string, number>,
+): string {
+	const base = label.replace(/[\\/:]+/g, "-").replace(/^[-.]+/, "") + ".md";
+	if (!used) return base;
+	const n = used.get(base) ?? 0;
+	used.set(base, n + 1);
+	return n === 0 ? base : base.replace(/\.md$/, `-${n}.md`);
+}
+
 /** Render the whole API document from parsed doc JSON. */
+
+/**
+ * @name renderApi
+ * @function
+ * @param {DocFileMap} doc
+ * @param {{
+		include: (filePath: string) => boolean;
+		label: (filePath: string) => string;
+	}} options
+ * @returns {{ markdown: string; count: number }}
+ * @access public
+ * @description Render the whole API document from parsed doc JSON.
+ */
 export function renderApi(
 	doc: DocFileMap,
 	options: {
@@ -281,7 +407,44 @@ export function renderApi(
 		label: (filePath: string) => string;
 	},
 ): { markdown: string; count: number } {
-	const entries = Object.keys(doc.nodes)
+	const { entries, count } = collectSections(doc, options);
+	const sections = entries.map((entry) => entry.section);
+	const markdown = HEADER + renderToc(sections) + sections.join("");
+	return { markdown, count };
+}
+
+/** Render one Markdown file per source file, plus an index with the TOC. */
+export function renderSplit(
+	doc: DocFileMap,
+	options: {
+		include: (filePath: string) => boolean;
+		label: (filePath: string) => string;
+	},
+): {
+	index: string;
+	files: { name: string; markdown: string }[];
+	count: number;
+} {
+	const { entries, count } = collectSections(doc, options);
+	const used = new Map<string, number>();
+	const files = entries.map((entry) => ({
+		name: splitFileName(entry.label, used),
+		markdown: entry.section,
+	}));
+	const sections = entries.map((entry) => entry.section);
+	const index = HEADER + renderToc(sections, files.map((f) => f.name));
+	return { index, files, count };
+}
+
+/** Filter and render each source file of the doc JSON. */
+function collectSections(
+	doc: DocFileMap,
+	options: {
+		include: (filePath: string) => boolean;
+		label: (filePath: string) => string;
+	},
+): { entries: { label: string; section: string }[]; count: number } {
+	const fileUrls = Object.keys(doc.nodes)
 		.filter((fileUrl) => {
 			try {
 				return options.include(new URL(fileUrl).pathname);
@@ -291,19 +454,15 @@ export function renderApi(
 		})
 		.sort();
 
-	let markdown = "# API\n\n";
-	markdown +=
-		"Generated by Lanternarius (`deno task docs:md`). Do not edit this file by hand.\n\n";
-
+	const entries: { label: string; section: string }[] = [];
 	let count = 0;
-	for (const fileUrl of entries) {
+	for (const fileUrl of fileUrls) {
 		const node = doc.nodes[fileUrl];
 		const label = options.label(fileUrl);
 		const section = renderFile(label, node);
 		if (!section) continue;
-		markdown += section;
+		entries.push({ label, section });
 		count += (node.symbols ?? []).filter(visible).length;
 	}
-
-	return { markdown, count };
+	return { entries, count };
 }

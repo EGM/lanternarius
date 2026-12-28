@@ -18,7 +18,7 @@
 	},
 	"lint": {
 		"include": [
-			"gen_docs.ts",
+			"mod.ts",
 			"lib/"
 		],
 		"rules": {
@@ -32,6 +32,6 @@
 	},
 	"tasks": {
 		"check": "deno fmt && deno lint && deno test",
-		"docs:md": "deno run --allow-read --allow-write --allow-run gen_docs.ts"
+		"docs:md": "deno run --allow-read --allow-write --allow-run mod.ts"
 	}
 }

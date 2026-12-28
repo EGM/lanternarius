@@ -37,6 +37,8 @@ export interface DocDef {
 	constructors?: DocFunction[];
 	properties?: DocProperty[];
 	methods?: DocMethod[];
+	indexSignatures?: DocIndexSignature[];
+	members?: DocEnumMember[];
 	params?: DocParam[];
 	returnType?: TsType;
 	tsType?: TsType;
@@ -73,6 +75,22 @@ export interface DocProperty {
 	jsDoc?: JsDoc;
 	tsType?: TsType;
 	readonly?: boolean;
+	optional?: boolean;
+}
+
+/** One member of an enum. */
+export interface DocEnumMember {
+	name?: string;
+	init?: TsType;
+	jsDoc?: JsDoc;
+}
+
+/** Index signature of a class or interface, e.g. `[key: string]: number`. */
+export interface DocIndexSignature {
+	readonly?: boolean;
+	params?: DocParam[];
+	tsType?: TsType;
+	jsDoc?: JsDoc;
 }
 
 /** Method of a class or interface. */

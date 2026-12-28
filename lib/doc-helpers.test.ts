@@ -1,6 +1,14 @@
 // deno-lint-ignore-file no-explicit-any
 import { assertEquals, assertStringIncludes } from "@std/assert";
-import { renderApi, renderSymbol, renderType } from "./doc-helpers.ts";
+import {
+	renderApi,
+	renderSplit,
+	renderSymbol,
+	renderToc,
+	renderType,
+	slug,
+	splitFileName,
+} from "./doc-helpers.ts";
 import type { DocSymbol } from "./types.ts";
 
 function sym(name: string, decl: any): DocSymbol {
@@ -74,7 +82,7 @@ Deno.test("function: doc, custom tag, signature", () => {
 	assertStringIncludes(md, "- **@ai** – Do not guess.");
 	assertStringIncludes(
 		md,
-		"function findHit(jobs: ParsedData[], window: number): DuplicateHit[]",
+		"function findHit(jobs: ParsedData[], window?: number): DuplicateHit[]",
 	);
 });
 
@@ -185,4 +193,276 @@ Deno.test("renderApi: filters files, sorts, skips global block", () => {
 	const first = markdown.indexOf("### alpha");
 	const second = markdown.indexOf("### zeta");
 	assertEquals(first >= 0 && first < second, true);
+	assertStringIncludes(markdown, "## Contents");
+	assertStringIncludes(markdown, "- [src/b.ts](#srcbts)");
+	assertStringIncludes(markdown, "  - [alpha (variable)](#alpha-variable)");
+	assertEquals(markdown.includes("ignored"), false);
+});
+
+Deno.test("slug: lowercases and drops punctuation", () => {
+	assertEquals(slug("lib/doc-helpers.ts"), "libdoc-helpersts");
+	assertEquals(slug("renderApi (function)"), "renderapi-function");
+	assertEquals(slug("snake_case & more"), "snake_case-more");
+});
+
+Deno.test("optional marks on params and properties", () => {
+	const md = renderSymbol(sym("Thing", {
+		kind: "class",
+		def: {
+			properties: [
+				{
+					name: "count",
+					optional: true,
+					readonly: true,
+					tsType: { repr: "number" },
+				},
+			],
+			methods: [
+				{
+					name: "run",
+					functionDef: {
+						params: [
+							{
+								kind: "identifier",
+								name: "x",
+								tsType: { repr: "number" },
+							},
+							{
+								kind: "identifier",
+								name: "y",
+								optional: true,
+								tsType: { repr: "string" },
+							},
+						],
+					},
+				},
+			],
+		},
+	}));
+	assertStringIncludes(md, "- **readonly count?**: `number`");
+	assertStringIncludes(md, "- **run(x: number, y?: string)**");
+});
+
+Deno.test("property and method JsDoc tags", () => {
+	const md = renderSymbol(sym("Thing", {
+		kind: "class",
+		def: {
+			properties: [
+				{
+					name: "old",
+					tsType: { repr: "number" },
+					jsDoc: {
+						tags: [{ kind: "deprecated", doc: "Use new." }],
+					},
+				},
+			],
+			methods: [
+				{
+					name: "run",
+					jsDoc: {
+						doc: "Run it.",
+						tags: [
+							{
+								kind: "param",
+								name: "x",
+								doc: "input",
+							},
+							{ kind: "return", doc: "result" },
+							{
+								kind: "unsupported",
+								value: "@intent Keep it pure.",
+							},
+						],
+					},
+					functionDef: { params: [] },
+				},
+			],
+		},
+	}));
+	assertStringIncludes(
+		md,
+		"- **old**: `number`\n  - **@deprecated** – Use new.",
+	);
+	assertStringIncludes(
+		md,
+		"- **run()** – Run it.\n  - **@param x** – input",
+	);
+	assertStringIncludes(md, "  - **@return** – result");
+	assertStringIncludes(md, "  - **@intent** – Keep it pure.");
+});
+
+Deno.test("enum members with docs and values", () => {
+	const md = renderSymbol(sym("Color", {
+		kind: "enum",
+		jsDoc: { doc: "A color." },
+		def: {
+			members: [
+				{ name: "Red", jsDoc: { doc: "Red." } },
+				{
+					name: "Blue",
+					init: { repr: '"blue"' },
+					jsDoc: { doc: "Blue." },
+				},
+			],
+		},
+	}));
+	assertStringIncludes(md, "### Color (enum)");
+	assertStringIncludes(md, "#### Members");
+	assertStringIncludes(md, "Red.\n\n```ts\nRed\n```");
+	assertStringIncludes(md, 'Blue.\n\n```ts\nBlue = "blue"\n```');
+});
+
+Deno.test("namespace renders its elements with docs", () => {
+	const md = renderSymbol(sym("NS", {
+		kind: "namespace",
+		jsDoc: { doc: "A namespace." },
+		def: {
+			elements: [
+				{
+					name: "INNER",
+					declarations: [{
+						kind: "variable",
+						jsDoc: { doc: "Inner value." },
+						def: { kind: "const", tsType: { repr: "1" } },
+					}],
+				},
+				{
+					name: "inner",
+					declarations: [{
+						kind: "function",
+						def: { params: [] },
+					}],
+				},
+			],
+		},
+	}));
+	assertStringIncludes(md, "### NS (namespace)");
+	assertStringIncludes(md, "#### INNER (variable)");
+	assertStringIncludes(md, "Inner value.");
+	assertStringIncludes(md, "const INNER: 1");
+	assertStringIncludes(md, "#### inner (function)");
+});
+
+Deno.test("overloaded function renders every declaration", () => {
+	const md = renderSymbol({
+		name: "over",
+		declarations: [
+			{
+				kind: "function",
+				jsDoc: { doc: "Overloaded." },
+				def: {
+					params: [{
+						kind: "identifier",
+						name: "x",
+						tsType: { repr: "string" },
+					}],
+					returnType: { repr: "string" },
+				},
+			},
+			{
+				kind: "function",
+				jsDoc: { doc: "Numeric overload." },
+				def: {
+					params: [{
+						kind: "identifier",
+						name: "x",
+						tsType: { repr: "number" },
+					}],
+					returnType: { repr: "number" },
+				},
+			},
+		],
+	} as DocSymbol);
+	assertStringIncludes(md, "function over(x: string): string");
+	assertStringIncludes(md, "Numeric overload.");
+	assertStringIncludes(md, "function over(x: number): number");
+});
+
+Deno.test("interface index signatures", () => {
+	const md = renderSymbol(sym("Bag", {
+		kind: "interface",
+		def: {
+			indexSignatures: [
+				{
+					params: [{
+						kind: "identifier",
+						name: "key",
+						tsType: { repr: "string" },
+					}],
+					tsType: { repr: "number" },
+				},
+			],
+		},
+	}));
+	assertStringIncludes(md, "#### Index signatures");
+	assertStringIncludes(md, "- **[key: string]: number**");
+});
+
+Deno.test("renderToc: nests symbols and numbers duplicate anchors", () => {
+	const md = renderToc([
+		"## a.ts\n\n### run (function)\n\n### run (function)\n\n",
+		"## b.ts\n\n### run (function)\n\n",
+	]);
+	assertEquals(
+		md,
+		"## Contents\n\n" +
+			"- [a.ts](#ats)\n" +
+			"  - [run (function)](#run-function)\n" +
+			"  - [run (function)](#run-function-1)\n" +
+			"- [b.ts](#bts)\n" +
+			"  - [run (function)](#run-function-2)\n\n",
+	);
+	assertEquals(renderToc([]), "");
+});
+
+Deno.test("splitFileName: path becomes a file name, duplicates numbered", () => {
+	assertEquals(splitFileName("lib/doc-helpers.ts"), "lib-doc-helpers.ts.md");
+	const used = new Map<string, number>();
+	assertEquals(splitFileName("a/b.ts", used), "a-b.ts.md");
+	assertEquals(splitFileName("a/b.ts", used), "a-b.ts-1.md");
+});
+
+Deno.test("renderSplit: index links to per-file MD files", () => {
+	const doc = {
+		version: 1,
+		nodes: {
+			"file:///p/src/b.ts": {
+				symbols: [
+					sym("beta", { kind: "variable", def: { kind: "const" } }),
+				],
+			},
+			"file:///p/src/a.ts": {
+				symbols: [
+					sym("alpha", { kind: "variable", def: { kind: "const" } }),
+				],
+			},
+		},
+	};
+	const { index, files, count } = renderSplit(doc as any, {
+		include: (p) => p.endsWith(".ts"),
+		label: (url) => new URL(url).pathname.replace("/p/", ""),
+	});
+
+	assertEquals(count, 2);
+	assertEquals(files.map((f) => f.name), ["src-a.ts.md", "src-b.ts.md"]);
+	assertEquals(index.includes("## Contents"), true);
+	assertStringIncludes(index, "- [src/a.ts](src-a.ts.md)\n");
+	assertStringIncludes(
+		index,
+		"  - [alpha (variable)](src-a.ts.md#alpha-variable)\n",
+	);
+	assertStringIncludes(index, "- [src/b.ts](src-b.ts.md)\n");
+	assertStringIncludes(files[0].markdown, "## src/a.ts");
+	assertStringIncludes(files[0].markdown, "### alpha (variable)");
+	assertStringIncludes(files[1].markdown, "### beta (variable)");
+	assertEquals(index.includes("### alpha"), false);
+});
+
+Deno.test("renderToc: nested symbols yes, generic sub-headings no", () => {
+	const md = renderToc([
+		"## a.ts\n\n### NS (namespace)\n\n#### INNER (variable)\n\n#### Props\n\n",
+	]);
+	assertStringIncludes(md, "  - [NS (namespace)](#ns-namespace)\n");
+	assertStringIncludes(md, "    - [INNER (variable)](#inner-variable)\n");
+	assertEquals(md.includes("Props"), false);
 });
